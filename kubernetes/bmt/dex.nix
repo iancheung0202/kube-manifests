@@ -9,6 +9,8 @@
 let
   host = "id.berkeley.mt";
   port = 5556;
+  # The helper's lookup of a person's current permissions.
+  permissionsPort = 8082;
 
   config = builtins.toJSON {
     issuer = "https://${host}";
@@ -103,6 +105,13 @@ in
             imagePullPolicy = "Always";
             # The BMT server, whose roles grant the permissions.
             env.DISCORD_GUILD_ID.value = "786701065856221205";
+            # /permissions/<Discord user ID>: the bot token reads the member's
+            # roles, and an app asks with its own client ID and secret.
+            ports = [{ containerPort = permissionsPort; }];
+            envFrom = [
+              { secretRef.name = "dex"; }
+              { secretRef.name = "dex-clients"; }
+            ];
           };
 
           imagePullSecrets = [{ name = "ghcr-auth"; }];
@@ -124,10 +133,18 @@ in
 
     v1.Service.dex.spec = {
       selector.app = "dex";
-      ports = [{
-        port = 80;
-        targetPort = port;
-      }];
+      ports = [
+        {
+          name = "dex";
+          port = 80;
+          targetPort = port;
+        }
+        {
+          name = "permissions";
+          port = permissionsPort;
+          targetPort = permissionsPort;
+        }
+      ];
     };
 
     "networking.k8s.io/v1".Ingress.dex-ingress = {
@@ -136,11 +153,18 @@ in
       spec = {
         rules = [{
           inherit host;
-          http.paths = [{
-            path = "/";
-            pathType = "Prefix";
-            backend.service = { name = "dex"; port.number = 80; };
-          }];
+          http.paths = [
+            {
+              path = "/";
+              pathType = "Prefix";
+              backend.service = { name = "dex"; port.number = 80; };
+            }
+            {
+              path = "/permissions";
+              pathType = "Prefix";
+              backend.service = { name = "dex"; port.number = permissionsPort; };
+            }
+          ];
         }];
 
         tls = [{
@@ -160,6 +184,9 @@ in
     # Filled in from Vault.
     v1.Secret.dex.stringData = {
       DISCORD_CLIENT_SECRET = "";
+      # A bot in the BMT server, for the helper's /permissions. Until it is
+      # set the helper leaves that port closed.
+      DISCORD_BOT_TOKEN = "";
     };
 
     # The apps' client secrets, apart from the Discord one so an app's
