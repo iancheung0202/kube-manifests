@@ -1,7 +1,8 @@
 # OIDC provider at id.berkeley.mt.
 #
 # Dex has no users of its own: Discord is the only login, and the ID token's
-# `groups` claim carries the member's role IDs in the BMT server.
+# `groups` claim carries the member's permissions, which the helper maps from
+# their roles in the BMT server (permissions.toml in berkeleymt/id.berkeley.mt).
 
 { ... }:
 
@@ -37,8 +38,8 @@ let
 
         authorizationURL = "https://discord.com/oauth2/authorize";
         tokenURL = "https://discord.com/api/oauth2/token";
-        # The discord-userinfo sidecar, which adds the roles Discord's own
-        # userinfo call leaves out.
+        # The discord-userinfo sidecar (berkeleymt/id.berkeley.mt), which adds
+        # the permissions Discord's own userinfo call knows nothing about.
         userInfoURL = "http://[::1]:8081/";
       };
     }];
@@ -58,8 +59,6 @@ let
       }
     ];
   };
-
-  userinfo = builtins.readFile ./dex-discord-userinfo.py;
 in
 {
   namespaces.bmt-auth.resources = {
@@ -70,8 +69,8 @@ in
 
       template = {
         metadata.labels.app = "dex";
-        # Both files are subPath mounts, so the pod only sees changes on restart.
-        metadata.annotations."checksum/config" = builtins.hashString "sha256" (config + userinfo);
+        # A subPath mount, so the pod only sees changes on restart.
+        metadata.annotations."checksum/config" = builtins.hashString "sha256" config;
 
         spec = {
           containers.dex = {
@@ -100,18 +99,13 @@ in
           };
 
           containers.discord-userinfo = {
-            image = "python:3.13-alpine";
-            command = [ "python" "/app/userinfo.py" ];
-            # The BMT server, whose role IDs end up in `groups`.
+            image = "ghcr.io/berkeleymt/id.berkeley.mt:latest";
+            imagePullPolicy = "Always";
+            # The BMT server, whose roles grant the permissions.
             env.DISCORD_GUILD_ID.value = "786701065856221205";
-
-            volumeMounts = [{
-              name = "dex-config";
-              mountPath = "/app/userinfo.py";
-              subPath = "userinfo.py";
-              readOnly = true;
-            }];
           };
+
+          imagePullSecrets = [{ name = "ghcr-auth"; }];
 
           volumes = {
             dex-data.persistentVolumeClaim.claimName = "dex-data";
@@ -156,9 +150,11 @@ in
       };
     };
 
-    v1.ConfigMap.dex.data = {
-      "config.yaml" = config;
-      "userinfo.py" = userinfo;
+    v1.ConfigMap.dex.data."config.yaml" = config;
+
+    v1.Secret.ghcr-auth = {
+      type = "kubernetes.io/dockerconfigjson";
+      stringData.".dockerconfigjson" = "";
     };
 
     # Filled in from Vault.
